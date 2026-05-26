@@ -1,0 +1,100 @@
+import Anthropic from '@anthropic-ai/sdk';
+
+export const config = {
+  api: { bodyParser: { sizeLimit: '10mb' } },
+};
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+
+  try {
+    const { image, mime, hospital, lang } = req.body;
+    if (!image) return res.status(400).json({ error: 'No image provided' });
+
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+    const prompt = `You are an expert medical prescription OCR and analysis system specialized in Sri Lankan handwritten prescriptions.
+
+Analyze this handwritten prescription from ${hospital || 'Hemas Hospital, Sri Lanka'} in ${lang || 'Sri Lanka (Sinhala/English)'}.
+
+DECODING RULES:
+- Decode even very poor/messy handwriting — make confident best guesses
+- Expand ALL medical abbreviations:
+  BD=twice daily, TDS/TID=three times daily, OD=once daily, QDS=four times daily,
+  PRN=as needed, HS=at bedtime, AC=before meals, PC=after meals, STAT=immediately,
+  x5/7=5 days, x1/52=1 week, x2/52=2 weeks, x1/12=1 month, x3/7=3 days
+- Known Sri Lankan drug brands: Ponstan, Domitec, Noham/Noharm/Notam, Augmentin, Volarmin,
+  Celox-R, Zolmitriptan/Zolm, Panmol, Panamol, Domperi, Nexium, Omeprazole, Gaviscon
+- Patient prefix: Mr/Mrs/Ms/Rev/Lev = salutation before name
+- SLMC Reg No = doctor registration number at bottom of prescription
+- Infer diagnosis from medication combination if not stated
+- Numbers like 63yrs, 65yo, 48No = patient age
+- "Syp." = Syrup, "Tab." = Tablet, "Cap." = Capsule, "Inj." = Injection
+
+Return ONLY valid raw JSON, no markdown fences, no explanation:
+{
+  "confidence": 85,
+  "date": "28/03/2023",
+  "patient": {
+    "salutation": "Mr",
+    "name": "Piyadasa",
+    "age": "65 years",
+    "gender": "Male"
+  },
+  "prescriber": {
+    "name": "Dr. N.V. Odo Silvo",
+    "qualification": "MBBS",
+    "slmc_no": "7956",
+    "department": "Emergency Treatment Unit"
+  },
+  "hospital": "Hemas Hospital, Thalawathugoda",
+  "diagnosis": "Gastritis / Acid reflux (inferred)",
+  "medications": [
+    {
+      "no": 1,
+      "name": "Syp. Gaviscon",
+      "brand": "Gaviscon",
+      "dose": "10ml",
+      "route": "oral",
+      "frequency": "TDS",
+      "frequency_full": "Three times daily",
+      "duration": "5 days",
+      "drug_class": "Antacid",
+      "notes": ""
+    }
+  ],
+  "special_instructions": "",
+  "tags": ["Gastritis", "Emergency", "Antacid"],
+  "raw_ocr": "best attempt at raw handwritten text",
+  "unclear": ["list any unclear items"]
+}`;
+
+    const message = await client.messages.create({
+      model: 'claude-opus-4-5',
+      max_tokens: 1500,
+      messages: [{
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: mime || 'image/jpeg', data: image }
+          },
+          { type: 'text', text: prompt }
+        ]
+      }]
+    });
+
+    let text = message.content.map(b => b.text || '').join('');
+    text = text.replace(/```json|```/g, '').trim();
+    const start = text.indexOf('{');
+    if (start > 0) text = text.slice(start);
+    const rx = JSON.parse(text);
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.json({ success: true, data: rx });
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+}
